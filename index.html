@@ -177,6 +177,7 @@ h1,h2,h3{letter-spacing:.005em}
     <button class="mi" id="tab-w" aria-selected="true">Allenamenti</button>
     <button class="mi" id="tab-k" aria-selected="false">Wiki</button>
     <button class="mi" id="tab-p" aria-selected="false">Progressi</button>
+    <button class="mi" id="tab-r" aria-selected="false">Report per il PT</button>
     <button class="mi" id="tab-b" aria-selected="false">Import e backup</button>
   </nav>
 </div>
@@ -615,6 +616,74 @@ function renderBackup(){
   $('#bk-file').onchange=function(ev){var f=ev.target.files[0];if(!f)return;var r=new FileReader();r.onload=function(){$('#bk-txt').value=String(r.result);toast('File caricato: premi Ripristina')};r.readAsText(f)};
 }
 
+
+/* ---------- Report per il PT ---------- */
+var rp={from:null,to:null,planId:null};
+function nf(x){return String(Math.round(x*10)/10).replace('.',',')}
+function buildReport(p,from,to,name){
+  var L=[],unitOf=function(e){return e.wunit||'kg'};
+  var inRange=function(l){return l.d>=from&&l.d<=to&&l.sets&&l.sets.some(function(x){return x!=null})};
+  L.push('REPORT ALLENAMENTO'+(name?' · '+name:''));
+  L.push('Periodo: '+fmtDate(from)+' – '+fmtDate(to));
+  L.push('Scheda: '+p.name+(p.goal?'\nObiettivo: '+p.goal:''));
+  var dates={};p.days.forEach(function(d){d.exercises.forEach(function(e){(e.logs||[]).forEach(function(l){if(inRange(l))dates[l.d]=1})})});
+  var n=Object.keys(dates).length,weeks=Math.max(1,(new Date(to)-new Date(from))/6048e5),exp=Math.round(weeks*p.days.length);
+  L.push('','COSTANZA','Sedute registrate: '+n+' su circa '+exp+' previste ('+p.days.length+' a settimana)');
+  L.push('','PROGRESSIONE PER ESERCIZIO');
+  var missing=[];
+  p.days.forEach(function(d){
+    var lines=[];
+    d.exercises.forEach(function(e){
+      var ls=(e.logs||[]).filter(inRange);
+      if(!ls.length){missing.push(e.name);if(e.notes)lines.push('- '+e.name+': non registrato\n  Nota: '+e.notes);return}
+      var f=ls[0],l=ls[ls.length-1],u=unitOf(e),w;
+      if(f.w!=null&&l.w!=null)w=(f.w===l.w?nf(l.w):nf(f.w)+' → '+nf(l.w))+' '+u;else w='corpo libero';
+      var ok=ls.filter(function(x){return setsDone(e,x)}).length;
+      var reps=(l.sets||[]).map(function(x){return x==null?'–':x}).join('·')+(isHold(e)?' s':'');
+      var t='- '+e.name+(e.mach?' (N. '+e.mach+')':'')+': '+w+' · '+ls.length+' sedute · serie complete '+ok+'/'+ls.length+' · ultima: '+reps+' su '+e.sets+'×'+e.reps;
+      if(e.notes)t+='\n  Nota: '+e.notes;
+      lines.push(t);
+    });
+    if(lines.length){L.push('',d.name);L=L.concat(lines)}
+  });
+  if(missing.length)L.push('','Non registrati nel periodo: '+missing.join(', '));
+  // misure
+  var ml=[];
+  S.metrics.forEach(function(m){
+    var pts=S.entries.filter(function(e){return !e.example&&e.values[m.key]!=null&&e.date<=to}).sort(function(a,b){return a.date<b.date?-1:1});
+    if(!pts.length)return;
+    var base=null;pts.forEach(function(e){if(e.date<=from)base=e});
+    if(!base)base=pts.filter(function(e){return e.date>=from})[0]||pts[0];
+    var last=pts[pts.length-1],u=m.unit?' '+m.unit:'';
+    if(base===last)ml.push('- '+m.label+': '+nf(last.values[m.key])+u+' ('+fmtDate(last.date)+')');
+    else{var df=last.values[m.key]-base.values[m.key];ml.push('- '+m.label+': '+nf(base.values[m.key])+' → '+nf(last.values[m.key])+u+' ('+(df>0?'+':'')+nf(df)+') dal '+fmtDate(base.date)+' al '+fmtDate(last.date))}
+  });
+  L.push('','MISURE CORPOREE');
+  if(ml.length)L=L.concat(ml);else L.push('Nessuna misurazione registrata.');
+  return L.join('\n');
+}
+function renderReport(){
+  var p=curPlan();
+  var h='<header class="top"><h1>Report per il PT</h1></header>';
+  if(!p){app.innerHTML=h+'<p class="muted">Nessuna scheda. Importane una da "Import e backup".</p>';return}
+  if(rp.planId!==p.id){rp.planId=p.id;rp.from=p.date;rp.to=today()}
+  h+='<div class="card"><p class="muted" style="margin:0 0 10px">Riepilogo del periodo da mandare al PT prima di cambiare scheda.</p><div class="grid2">'+
+    '<label class="f">Il tuo nome (facoltativo)<input class="field" id="rp-name" value="'+esc(S.ui.name||'')+'"></label>'+
+    '<label class="f">Dal<input class="field" type="date" id="rp-from" value="'+rp.from+'"></label>'+
+    '<label class="f">Al<input class="field" type="date" id="rp-to" value="'+rp.to+'"></label></div></div>'+
+    '<div class="card"><pre id="rp-pre" style="max-height:none;font-size:13px"></pre><div class="row" style="margin-top:8px">'+
+    (navigator.share?'<button class="btn primary" id="rp-share">Condividi</button>':'')+'<button class="btn'+(navigator.share?'':' primary')+'" id="rp-copy">Copia testo</button></div><div id="rp-out"></div></div>';
+  app.innerHTML=h;
+  var $=function(x){return app.querySelector(x)};
+  var upd=function(){rp.from=$('#rp-from').value||p.date;rp.to=$('#rp-to').value||today();S.ui.name=$('#rp-name').value.trim();save();$('#rp-pre').textContent=buildReport(p,rp.from,rp.to,S.ui.name)};
+  ['#rp-name','#rp-from','#rp-to'].forEach(function(id){$(id).oninput=upd;$(id).onchange=upd});
+  upd();
+  var sh=$('#rp-share');if(sh)sh.onclick=function(){navigator.share({title:'Report allenamento',text:$('#rp-pre').textContent}).catch(function(e){if(!e||e.name!=='AbortError')toast('Condivisione non riuscita')})};
+  $('#rp-copy').onclick=function(){var txt=$('#rp-pre').textContent;
+    (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(function(){toast('Report copiato')},function(){
+      $('#rp-out').innerHTML='<textarea class="field" rows="8" style="margin-top:10px" readonly></textarea>';var t=$('#rp-out textarea');t.value=txt;t.focus();t.select()})};
+}
+
 /* ---------- Render: Wiki ---------- */
 var WIKI=[
  {t:'Regole della scheda',open:true,ul:[
@@ -701,14 +770,15 @@ new MutationObserver(decorate).observe(app,{childList:true});
 /* ---------- Tabs ---------- */
 function show(tab){
   S.ui.tab=tab;save();
-  ['w','p','k','b'].forEach(function(k){document.getElementById('tab-'+k).setAttribute('aria-selected',k===tab)});
+  ['w','p','k','b','r'].forEach(function(k){document.getElementById('tab-'+k).setAttribute('aria-selected',k===tab)});
   closeMenu();window.scrollTo(0,0);
-  tab==='w'?renderWorkout():tab==='p'?renderProgress():tab==='b'?renderBackup():renderWiki();
+  tab==='w'?renderWorkout():tab==='p'?renderProgress():tab==='b'?renderBackup():tab==='r'?renderReport():renderWiki();
 }
 document.getElementById('tab-w').onclick=function(){show('w')};
 document.getElementById('tab-p').onclick=function(){show('p')};
 document.getElementById('tab-k').onclick=function(){show('k')};
 document.getElementById('tab-b').onclick=function(){show('b')};
+document.getElementById('tab-r').onclick=function(){show('r')};
 
 /* ---------- Avvio ---------- */
 openDB().then(function(d){db=d;return idbGet('kv','state')}).then(function(raw){
