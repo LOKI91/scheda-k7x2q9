@@ -1,6 +1,6 @@
 {
-  "name": "Scheda Palestra",
-  "short_name": "Scheda",
+  "name": "Allenamento",
+  "short_name": "Allenamento",
   "description": "Schede di allenamento, pesi, note, video e progressi fisici.",
   "lang": "it",
   "start_url": "./",

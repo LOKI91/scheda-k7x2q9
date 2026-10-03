@@ -6,9 +6,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<meta name="apple-mobile-web-app-title" content="Scheda">
+<meta name="apple-mobile-web-app-title" content="Allenamento">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Scheda Palestra</title>
+<title>Allenamento</title>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#15171a">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;1,700;1,800&family=Barlow:wght@400;500;600&display=swap">
@@ -152,6 +152,7 @@ h1,h2,h3{letter-spacing:.005em}
 .card[data-ex]{position:relative;overflow:hidden;padding-left:22px}
 .card[data-ex]::before{content:'';position:absolute;left:0;top:0;bottom:0;width:7px;background:var(--accent);clip-path:polygon(0 0,100% 0,100% calc(100% - 16px),0 100%)}
 .tag{border-radius:3px}
+.daysel{height:48px;font-family:var(--font-display);font-style:italic;font-weight:800;font-size:20px;text-transform:uppercase;color:var(--fg);background:var(--surface);border:1px solid var(--line);border-left:6px solid var(--accent);border-radius:4px;padding:6px 10px;appearance:auto}
 .weight input,.weight .step,textarea,.field,pre{border-radius:4px}
 .setin{border-radius:4px}
 .setin.ok{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
@@ -315,7 +316,7 @@ function renderWorkout(){
     h+='<div class="row" style="margin-bottom:8px"><select id="plan-sel" class="field" style="flex:1">'+S.plans.map(function(x){return '<option value="'+x.id+'"'+(x.id===p.id?' selected':'')+'>'+esc(x.name)+' · '+fmtDate(x.date)+'</option>'}).join('')+'</select></div>';
   }
   h+='<div class="row" style="justify-content:space-between;margin-bottom:4px"><span class="muted">'+esc(p.name)+(p.example?' (esempio)':'')+'</span></div>';
-  h+='<div class="chips" role="tablist">'+p.days.map(function(x){return '<button class="chip" data-day="'+x.id+'" aria-pressed="'+(d&&x.id===d.id)+'">'+esc(x.name)+'</button>'}).join('')+'</div>';
+  h+='<label class="f" style="margin:0 0 12px">Giorno<select id="day-sel" class="field daysel">'+p.days.map(function(x){return '<option value="'+x.id+'"'+(d&&x.id===d.id?' selected':'')+'>'+esc(x.name)+'</option>'}).join('')+'</select></label>';
   if(p.goal)h+='<p class="muted" style="margin:0 0 10px"><b>Obiettivo:</b> '+esc(p.goal)+'</p>';
   if(d){h+=dayInfo(d)+d.exercises.map(exCard).join('')}
   app.innerHTML=h;bindWorkout();
@@ -422,7 +423,7 @@ tmEl('tm-x').onclick=stopTimer;
 function bindWorkout(){
   var $=function(s){return app.querySelector(s)};
   var ps=$('#plan-sel');if(ps)ps.onchange=function(){S.ui.planId=ps.value;var p=curPlan();S.ui.dayId=p.days[0].id;save();renderWorkout()};
-  app.querySelectorAll('[data-day]').forEach(function(c){c.onclick=function(){S.ui.dayId=c.dataset.day;save();renderWorkout()}});
+  var ds=$('#day-sel');if(ds)ds.onchange=function(){S.ui.dayId=ds.value;save();renderWorkout()};
   app.querySelectorAll('.card[data-ex]').forEach(function(card){
     var e=findEx(card.dataset.ex);if(!e)return;
     var w=card.querySelector('[data-act="weight"]');
