@@ -273,7 +273,23 @@ function idbPut(store,key,val){return new Promise(function(res){
 function idbDel(store,key){return new Promise(function(res){
   if(!db)return res();
   try{var t=db.transaction(store,'readwrite');t.objectStore(store).delete(key);t.oncomplete=function(){res()};t.onerror=function(){res()}}catch(e){res()}})}
-function save(){clearTimeout(saveT);saveT=setTimeout(function(){idbPut('kv','state',JSON.stringify(S))},250)}
+var LS_KEY='allenamento-state',warned=false;
+function toastOnce(m){if(warned)return;warned=true;toast(m)}
+function persistNow(){
+  clearTimeout(saveT);saveT=null;
+  if(!S)return;
+  S.savedAt=Date.now();
+  var raw=JSON.stringify(S),okLS=false;
+  try{localStorage.setItem(LS_KEY,raw);okLS=true}catch(e){}
+  idbPut('kv','state',raw).then(function(ok){
+    if(ok)return;
+    return openDB().then(function(d){if(d)db=d;return idbPut('kv','state',raw)}).then(function(ok2){
+      if(!ok2&&!okLS)toastOnce('Impossibile salvare i dati su questo dispositivo')})
+  });
+}
+function save(){clearTimeout(saveT);saveT=setTimeout(persistNow,120);if(!gdSkip)gdSchedule()}
+addEventListener('pagehide',function(){persistNow()});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')persistNow()});
 
 function toast(msg){var t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(function(){t.remove()},2200)}
 
@@ -428,7 +444,7 @@ function bindWorkout(){
   app.querySelectorAll('.card[data-ex]').forEach(function(card){
     var e=findEx(card.dataset.ex);if(!e)return;
     var w=card.querySelector('[data-act="weight"]');
-    w.onchange=function(){setWeight(e,parseFloat(w.value.replace(',','.')))};
+    var wh=function(){setWeight(e,parseFloat(w.value.replace(',','.')))};w.onchange=wh;w.oninput=wh;
     card.querySelector('[data-act="minus"]').onclick=function(){setWeight(e,(e.weight||0)-2.5);w.value=e.weight;};
     card.querySelector('[data-act="plus"]').onclick=function(){setWeight(e,(e.weight||0)+2.5);w.value=e.weight;};
     card.querySelector('[data-act="notes"]').oninput=function(ev){e.notes=ev.target.value;save()};
@@ -573,6 +589,93 @@ function bindPhotos(){
 }
 
 
+
+/* ---------- Google Drive (solo versione installata) ---------- */
+var GD={clientId:'403172317877-ue3eup90n62lsb8jl6hmek93gvree6hm.apps.googleusercontent.com',scope:'https://www.googleapis.com/auth/drive.appdata',file:'allenamento-backup.json',token:null,exp:0,loading:null,timer:null,pending:false,restoreTxt:null},gdSkip=false;
+function gdAvailable(){return !!GD.clientId&&standalone()}
+function gdLoad(){
+  if(GD.loading)return GD.loading;
+  GD.loading=new Promise(function(res,rej){
+    if(window.google&&google.accounts&&google.accounts.oauth2)return res();
+    var sc=document.createElement('script');sc.src='https://accounts.google.com/gsi/client';sc.async=true;
+    sc.onload=function(){res()};sc.onerror=function(){GD.loading=null;rej(new Error('offline'))};
+    document.head.appendChild(sc)});
+  return GD.loading;
+}
+function gdToken(interactive){
+  return new Promise(function(res,rej){
+    if(GD.token&&Date.now()<GD.exp-60000)return res(GD.token);
+    gdLoad().then(function(){
+      var c=google.accounts.oauth2.initTokenClient({client_id:GD.clientId,scope:GD.scope,
+        callback:function(r){if(r&&r.access_token){GD.token=r.access_token;GD.exp=Date.now()+(+r.expires_in||3600)*1000;S.ui.driveLinked=true;gdSkip=true;save();gdSkip=false;res(GD.token)}else rej(new Error((r&&r.error)||'auth'))},
+        error_callback:function(e){rej(new Error((e&&e.type)||'auth'))}});
+      c.requestAccessToken({prompt:interactive&&!S.ui.driveLinked?'consent':''});
+    },rej);
+  });
+}
+function gdFetch(url,opt,interactive){
+  return gdToken(interactive).then(function(t){
+    opt=opt||{};opt.headers=Object.assign({Authorization:'Bearer '+t},opt.headers||{});
+    return fetch(url,opt)}).then(function(r){
+      if(r.status===401){GD.token=null;throw new Error('401')}
+      if(!r.ok)throw new Error('http '+r.status);return r});
+}
+function gdFind(interactive){
+  var q=encodeURIComponent("name='"+GD.file+"'");
+  return gdFetch('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q='+q+'&fields=files(id,modifiedTime)',null,interactive)
+    .then(function(r){return r.json()}).then(function(j){return (j.files&&j.files[0])||null});
+}
+function gdUpload(interactive){
+  var body=backupData();
+  return gdFind(interactive).then(function(f){
+    if(f)return gdFetch('https://www.googleapis.com/upload/drive/v3/files/'+f.id+'?uploadType=media',{method:'PATCH',headers:{'Content-Type':'application/json'},body:body},interactive);
+    var b='bnd'+uid(),meta=JSON.stringify({name:GD.file,parents:['appDataFolder']});
+    var mp='--'+b+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+b+'\r\nContent-Type: application/json\r\n\r\n'+body+'\r\n--'+b+'--';
+    return gdFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body:mp},interactive);
+  }).then(function(){S.ui.driveSavedAt=Date.now();GD.pending=false;gdSkip=true;save();gdSkip=false;gdStatus()});
+}
+function gdDownload(interactive){
+  return gdFind(interactive).then(function(f){
+    if(!f)throw new Error('nofile');
+    return gdFetch('https://www.googleapis.com/drive/v3/files/'+f.id+'?alt=media',null,interactive).then(function(r){return r.text()});
+  });
+}
+function gdSchedule(){
+  if(!gdAvailable()||!S||!S.ui||!S.ui.driveLinked)return;
+  clearTimeout(GD.timer);
+  GD.timer=setTimeout(function(){gdUpload(false).catch(function(){GD.pending=true;gdStatus()})},8000);
+}
+function gdMsg(e){
+  var m=(e&&e.message)||'';
+  if(m==='nofile')return 'Nessun backup trovato su Drive.';
+  if(m==='offline')return 'Nessuna connessione: riprova quando sei online.';
+  if(/popup|closed|access_denied|auth/i.test(m))return 'Accesso a Google non completato. Riprova.';
+  return 'Operazione non riuscita ('+m+').';
+}
+function gdStatus(){
+  var el=document.getElementById('gd-status');if(!el)return;
+  var t=S.ui.driveSavedAt?'Ultimo salvataggio su Drive: '+new Date(S.ui.driveSavedAt).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):(S.ui.driveLinked?'Collegato a Google. Nessun salvataggio ancora.':'Non collegato. Premi "Salva ora su Drive" e accedi con Google.');
+  if(GD.pending)t+=' · Modifiche non ancora salvate: tocca "Salva ora su Drive".';
+  el.textContent=t;
+}
+function gdCard(){
+  return '<div class="card"><h3>Google Drive</h3><p class="muted" style="margin:6px 0 10px">Copia dei dati (schede, serie, misure, appunti; video e foto esclusi) in una cartella riservata all\'app. Dopo il primo accesso si aggiorna da sola quando sei collegato.</p><div class="row"><button class="btn primary" id="gd-save">Salva ora su Drive</button><button class="btn" id="gd-restore">Ripristina da Drive</button></div><p id="gd-status" class="muted" style="margin:8px 0 0;font-size:13px"></p><p id="gd-err" class="delta" style="color:var(--danger);margin:6px 0 0"></p></div>';
+}
+function gdBind(){
+  var sv=document.getElementById('gd-save');if(!sv)return;
+  var er=document.getElementById('gd-err'),rs=document.getElementById('gd-restore');
+  gdStatus();
+  sv.onclick=function(){er.textContent='';sv.disabled=true;
+    gdUpload(true).then(function(){toast('Salvato su Drive')}).catch(function(e){er.textContent=gdMsg(e)}).then(function(){sv.disabled=false})};
+  rs.onclick=function(){
+    er.textContent='';
+    if(GD.restoreTxt){var t=GD.restoreTxt;GD.restoreTxt=null;var err=restoreBackup(t);if(err){er.textContent=err;rs.textContent='Ripristina da Drive'}else{toast('Ripristinato da Drive');show('w')}return}
+    rs.disabled=true;
+    gdDownload(true).then(function(t){GD.restoreTxt=t;rs.textContent='Conferma sostituzione';er.textContent='Backup trovato. Tocca di nuovo per sostituire i dati attuali.';
+      setTimeout(function(){GD.restoreTxt=null;if(rs.isConnected)rs.textContent='Ripristina da Drive'},8000)})
+      .catch(function(e){er.textContent=gdMsg(e)}).then(function(){rs.disabled=false})};
+}
+
 /* ---------- Render: Backup ---------- */
 function backupFile(){return new File([backupData()],'backup-scheda-'+today()+'.json',{type:'application/json'})}
 function canShareFile(){try{return !!(navigator.canShare&&navigator.share&&navigator.canShare({files:[backupFile()]}))}catch(e){return false}}
@@ -591,11 +694,13 @@ function restoreBackup(txt){
 function renderBackup(){
   var h='<header class="top"><h1>Import e backup</h1></header>';
   h+='<div class="card"><h3>Importa una scheda</h3><p class="muted" style="margin:6px 0 8px">Invia il PDF del tuo PT a Claude in chat: ti restituisce il JSON da incollare qui. Formato:</p><pre>'+esc(SCHEMA)+'</pre><textarea id="imp-txt" class="field" rows="6" placeholder="Incolla qui il JSON"></textarea><div class="row" style="margin-top:8px"><button class="btn primary" id="imp-go">Importa</button><label class="btn" style="display:inline-flex">Da file .json<input type="file" id="imp-file" accept=".json,application/json" hidden></label></div><p id="imp-err" class="delta" style="color:var(--danger);margin:6px 0 0"></p></div>';
+  if(gdAvailable())h+=gdCard();
   h+='<div class="card"><h3>Le tue schede</h3>'+(S.plans.length?S.plans.map(function(x){var ne=x.days.reduce(function(a,d){return a+d.exercises.length},0);return '<div class="row" style="justify-content:space-between;flex-wrap:nowrap;border-top:1px solid var(--line);padding-top:8px;margin-top:8px"><div style="min-width:0"><b>'+esc(x.name)+(x.example?' (esempio)':'')+'</b><div class="muted" style="font-size:13px">'+fmtDate(x.date)+' · '+x.days.length+' giorni · '+ne+' esercizi</div></div><button class="btn small danger" data-pdel="'+x.id+'">Elimina</button></div>'}).join(''):'<p class="muted" style="margin:6px 0 0">Nessuna scheda importata.</p>')+'</div>';
-  h+='<div class="card"><h3>Copia i tuoi dati</h3><p class="muted" style="margin:6px 0 10px">Schede, serie registrate, pesi, misure e appunti. Video e foto non sono inclusi. Incolla il testo in una nota o in una mail e conservalo.</p><div class="row">'+(canShareFile()?'<button class="btn primary" id="bk-share">Condividi backup</button>':'')+(!canShareFile()&&standalone()?'<button class="btn primary" id="bk-dl">Scarica file</button>':'')+'<button class="btn" id="bk-copy">Copia backup</button></div>'+(canShareFile()?'<p class="muted" style="margin:8px 0 0;font-size:13px">Condividi apre il menu del telefono: scegli Drive per salvare il file.</p>':'')+'<div id="bk-out"></div></div>';
+  h+='<div class="card"><h3>Copia i tuoi dati</h3><p class="muted" style="margin:4px 0 0;font-size:13px">Ultimo salvataggio sul dispositivo: '+(S.savedAt?new Date(S.savedAt).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'–')+'</p><p class="muted" style="margin:6px 0 10px">Schede, serie registrate, pesi, misure e appunti. Video e foto non sono inclusi. Incolla il testo in una nota o in una mail e conservalo.</p><div class="row">'+(canShareFile()?'<button class="btn primary" id="bk-share">Condividi backup</button>':'')+(!canShareFile()&&standalone()?'<button class="btn primary" id="bk-dl">Scarica file</button>':'')+'<button class="btn" id="bk-copy">Copia backup</button></div>'+(canShareFile()?'<p class="muted" style="margin:8px 0 0;font-size:13px">Condividi apre il menu del telefono: scegli Drive per salvare il file.</p>':'')+'<div id="bk-out"></div></div>';
   h+='<div class="card"><h3>Ripristina da backup</h3><p class="muted" style="margin:6px 0 8px">Sostituisce schede, misure e appunti attuali con quelli del backup.</p><textarea id="bk-txt" class="field" rows="5" placeholder="Incolla qui il backup"></textarea><div class="row" style="margin-top:8px"><button class="btn" id="bk-go">Ripristina</button><label class="btn" style="display:inline-flex">Da file .json<input type="file" id="bk-file" accept=".json,application/json" hidden></label></div><p id="bk-err" class="delta" style="color:var(--danger);margin:6px 0 0"></p></div>';
   app.innerHTML=h;
   var $=function(s){return app.querySelector(s)};
+  gdBind();
   var doImport=function(txt){var err=importPlan(txt);if(err){$('#imp-err').textContent=err}else{toast('Scheda importata');show('w')}};
   app.querySelectorAll('[data-pdel]').forEach(function(b){b.onclick=function(){
     if(b.dataset.armed!=='1'){b.dataset.armed='1';b.textContent='Conferma eliminazione';setTimeout(function(){if(b.isConnected){b.dataset.armed='';b.textContent='Elimina'}},3000);return}
@@ -782,7 +887,10 @@ document.getElementById('tab-r').onclick=function(){show('r')};
 
 /* ---------- Avvio ---------- */
 openDB().then(function(d){db=d;return idbGet('kv','state')}).then(function(raw){
-  try{S=raw?JSON.parse(raw):null}catch(e){S=null}
+  var A=null,B=null;
+  try{A=raw?JSON.parse(raw):null}catch(e){}
+  try{var r2=localStorage.getItem(LS_KEY);B=r2?JSON.parse(r2):null}catch(e){}
+  S=(A&&B)?((B.savedAt||0)>(A.savedAt||0)?B:A):(A||B);
   if(!S||!S.plans)S=sample();
   if(!S.ui)S.ui={};
   if(!S.notes)S.notes=[];
