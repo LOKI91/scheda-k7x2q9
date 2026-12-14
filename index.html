@@ -900,6 +900,10 @@ openDB().then(function(d){db=d;return idbGet('kv','state')}).then(function(raw){
   }
   if(!S.photos)S.photos=[];
   if(!S.ui.m3){[['waist','Vita'],['hips','Fianchi'],['arm','Braccio'],['thigh','Coscia']].forEach(function(m){if(!S.metrics.some(function(x){return x.key===m[0]}))S.metrics.push({key:m[0],label:m[1],unit:'cm'})});S.ui.m3=true;save()}
+  (function(){
+    var best=null;S.plans.forEach(function(p){if(!best||(p.date||'')>(best.date||''))best=p});
+    if(best&&S.plans.length>1&&S.ui.planId!==best.id){S.ui.planId=best.id;S.ui.dayId=best.days[0]?best.days[0].id:null;save()}
+  })();
   applyTheme();
   show('w');
 });
